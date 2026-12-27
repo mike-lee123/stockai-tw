@@ -13,7 +13,7 @@ st.set_page_config(page_title="StockAI 台股雲端版", page_icon="📈", layou
 UP, DOWN = "#e0454f", "#16a37b"  # 台股慣例：紅漲綠跌
 MA_COLORS = {"ma5": "#f0a020", "ma20": "#2f8fe0", "ma60": "#9a5fe0", "ma240": "#e0609a"}
 MARKETS = {"全部": "全部", "上市": "TW", "上櫃": "TWO"}
-PAGES = ["市場總覽", "個股分析", "條件選股", "09:30 強勢股", "三大法人", "類股輪動", "盤後定價", "買盤評分回測", "美股大盤", "資料與說明"]
+PAGES = ["市場總覽", "個股分析", "條件選股", "09:30 強勢股", "三大法人", "類股輪動", "盤後定價", "買盤評分回測", "美股大盤", "VIX 燈號", "資料與說明"]
 DEFAULT_CODES = "2330, 2317, 2454, 3037, 3189, 0050, 6488.TWO"
 
 
@@ -46,6 +46,11 @@ def buy(rev, n, market, lots, ratio):
 @st.cache_data(max_entries=3, show_spinner="計算美股指標…")
 def us(rev, period):
     return core.data30(period)
+
+
+@st.cache_data(max_entries=1, show_spinner="計算 VIX 燈號…")
+def vix(rev):
+    return core.vix_report()
 
 
 @st.cache_data(max_entries=8, show_spinner="回測中…")
@@ -160,7 +165,11 @@ def page_home():
         if bars:
             a = bars[-1]
             c.metric(name, num(a["c"]), pct(a["pct"]), delta_color="inverse")
-            c.caption(f"{a['d'][5:]} · {a['trend']}")
+            if code == "^VIX" and vix(rev)["rows"]:
+                v = vix(rev)["rows"][-1]
+                c.caption(f"{v['d'][5:]} · {v['icon']} {v['label']} {v['score']} 分")
+            else:
+                c.caption(f"{a['d'][5:]} · {a['trend']}")
         else:
             c.metric(name, "—")
     rows = [r for r in snapshot(rev)["rows"] if r["pct"] is not None]
@@ -451,6 +460,47 @@ def page_us():
           ["指數漲跌%", "開高低%", "收盤漲跌%", "開到收%"], "linkage")
 
 
+def page_vix():
+    data = vix(rev)
+    if not data["rows"]:
+        st.info("VIX 歷史資料不足一年，請稍候背景更新。")
+        return
+    x = data["rows"][-1]
+    a, b, c, d = st.columns(4)
+    a.metric(f"燈號 · {x['d']}", f"{x['icon']} {x['label']}")
+    b.metric("恐慌分數（0–100）", x["score"], f"{x['score'] - data['rows'][-2]['score']:+d} 分", delta_color="inverse")
+    c.metric("VIX 收盤", num(x["c"]))
+    d.metric("五日變化", pct(x["change"]))
+    st.progress(min(x["score"], 100) / 100)
+    st.caption("🟢 平靜 0–24　🟡 留意 25–44　🟠 警戒 45–64　🔴 恐慌 65–100")
+    st.dataframe(pd.DataFrame([
+        {"項目": "VIX 水準", "目前": num(x["c"]), "得分": round(x["level"], 1), "滿分": 60},
+        {"項目": "近一年位階", "目前": f"{x['rank']:.0f}%", "得分": round(x["rank_pts"], 1), "滿分": 20},
+        {"項目": "五日急升", "目前": pct(x["change"]), "得分": round(x["surge"], 1), "滿分": 20}]), hide_index=True, width="stretch")
+    n = {"半年": 126, "一年": 252, "三年": 756, "全部": len(data["rows"])}[st.radio("走勢期間", ["半年", "一年", "三年", "全部"], index=1, horizontal=True)]
+    rows = data["rows"][-n:]
+    days = [r["d"] for r in rows]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.08, subplot_titles=["VIX 收盤", "恐慌分數"])
+    fig.add_trace(go.Scatter(x=days, y=[r["c"] for r in rows], name="VIX", line=dict(width=1.5, color="#2f8fe0")), 1, 1)
+    fig.add_trace(go.Scatter(x=days, y=[r["score"] for r in rows], name="分數", line=dict(width=1.5, color="#555c66")), 2, 1)
+    for low, high, color in ((0, 25, "#16a37b"), (25, 45, "#e8c020"), (45, 65, "#f08020"), (65, 100, "#e0454f")):
+        fig.add_hrect(y0=low, y1=high, fillcolor=color, opacity=.18, line_width=0, row=2, col=1)
+    fig.update_yaxes(range=[0, 100], row=2, col=1)
+    fig.update_layout(height=520, showlegend=False, hovermode="x unified", margin=dict(l=8, r=8, t=40, b=8))
+    st.plotly_chart(fig, key="chart_vix")
+    st.subheader("各燈號之後，加權指數的表現")
+    table(data["stats"], ["隔日平均%", "20日平均%", "20日最差%"], "vix")
+    st.caption(f"自 {data['since']} 起。隔日：VIX 收盤後第一個台股交易日的漲跌。20 日：從前一個台股收盤起算 20 個交易日，期間互相重疊，"
+               "有效樣本比日數少很多。")
+    with st.expander("評分方式"):
+        st.markdown("""
+- **VIX 水準（60 分）**：12 以下 0 分、15 為 15 分、20 為 30 分、30 為 50 分、40 以上 60 分，中間按比例計算
+- **近一年位階（20 分）**：目前數值高於或等於過去 252 個交易日中多少比例的日子
+- **五日急升（20 分）**：五個交易日上漲 50% 以上得滿分，下跌為 0 分
+
+門檻是自訂的經驗值，不是官方標準。燈號反映美股的恐慌程度，不是買賣訊號。""")
+
+
 def page_about():
     st.subheader("資料狀態")
     s = core.status
@@ -486,4 +536,4 @@ with st.sidebar:
     st.caption("研究用途，非投資建議")
 
 st.header(page)
-dict(zip(PAGES, [page_home, page_stock, page_screen, page_early, page_flows, page_sectors, page_fixed, page_buy, page_us, page_about]))[page]()
+dict(zip(PAGES, [page_home, page_stock, page_screen, page_early, page_flows, page_sectors, page_fixed, page_buy, page_us, page_vix, page_about]))[page]()

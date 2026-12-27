@@ -1116,6 +1116,65 @@ def buy28(n, market, lots, ratio):
         return calc28(db, calendar28(db, n), market, lots, ratio)
 
 
+# VIX 燈號：分數 0–100，越高越恐慌。水準 60 分＋一年位階 20 分＋五日急升 20 分。
+VIX_LEVELS = [(12, 0), (15, 15), (20, 30), (30, 50), (40, 60)]
+VIX_LIGHTS = [(65, "🔴", "恐慌"), (45, "🟠", "警戒"), (25, "🟡", "留意"), (0, "🟢", "平靜")]
+
+
+def vix_light(score):
+    return next((icon, label) for floor, icon, label in VIX_LIGHTS if score >= floor)
+
+
+def vix_scores(bars):
+    """逐日評分，只用當日以前的資料；不足一年位階或五日變化時不評分。"""
+    out = []
+    closes = [b["c"] for b in bars]
+    for i in range(251, len(bars)):
+        c = closes[i]
+        if c >= VIX_LEVELS[-1][0]:
+            level = 60.0
+        else:
+            level = 0.0
+            for (x0, y0), (x1, y1) in zip(VIX_LEVELS, VIX_LEVELS[1:]):
+                if x0 <= c < x1:
+                    level = y0 + (y1 - y0) * (c - x0) / (x1 - x0)
+        year = closes[i - 251:i + 1]
+        rank = 100 * sum(v <= c for v in year) / len(year)
+        change = (c / closes[i - 5] - 1) * 100
+        surge = 20 * min(max(change, 0), 50) / 50
+        score = round(level + rank / 5 + surge)
+        icon, label = vix_light(score)
+        out.append(dict(d=bars[i]["d"], c=c, score=score, icon=icon, label=label, level=level, rank=rank, rank_pts=rank / 5,
+                        change=change, surge=surge))
+    return out
+
+
+def vix_report():
+    """目前燈號、歷史分數，以及各燈號之後的加權指數表現。"""
+    with store20() as db:
+        rows = vix_scores(bars30(db, "^VIX"))
+        tw = bars30(db, "^TWII")
+    byday = {r["d"]: r for r in rows}
+    us = [dict(d=r["d"], pct=0, trend="") for r in rows]
+    place = {b["d"]: i for i, b in enumerate(tw)}
+    groups = {label: [] for _, _, label in VIX_LIGHTS}
+    for x in align30(us, tw, "all", len(tw)):
+        i = place[x["prior"]]
+        after = 100 * (tw[i + 20]["c"] / tw[i]["c"] - 1) if i + 20 < len(tw) else None
+        groups[byday[x["us"]]["label"]].append((x["ret"], after))
+    stats = []
+    for _, icon, label in VIX_LIGHTS:
+        g = groups[label]
+        far = [b for _, b in g if b is not None]
+        stats.append({"燈號": icon + " " + label, "樣本日數": len(g),
+                      "隔日上漲率%": 100 * sum(a > 0 for a, _ in g) / len(g) if g else None,
+                      "隔日平均%": sum(a for a, _ in g) / len(g) if g else None,
+                      "20日上漲率%": 100 * sum(b > 0 for b in far) / len(far) if far else None,
+                      "20日平均%": sum(far) / len(far) if far else None,
+                      "20日最差%": min(far) if far else None})
+    return dict(rows=rows, stats=stats, since=rows[0]["d"] if rows else None)
+
+
 def data30(period):
     with store20() as db:
         return {k: indicators30(bars30(db, k, period)[-800:])[-260:] for k in US30}
