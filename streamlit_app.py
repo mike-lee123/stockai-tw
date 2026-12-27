@@ -17,13 +17,10 @@ PAGES = ["市場總覽", "個股分析", "條件選股", "09:30 強勢股", "三
 DEFAULT_CODES = "2330, 2317, 2454, 3037, 3189, 0050, 6488.TWO"
 
 
-@st.cache_resource(show_spinner="第一次啟動，正在載入歷史資料（約 1 分鐘）…")
-def boot():
-    core.start()
-    return True
-
-
-boot()
+# 不可用 cache_resource 包住：雲端更新程式後 core 會重新載入，必須再啟動一次。start() 本身會避免重複執行。
+if not core.status["ready"]:
+    with st.spinner("第一次啟動，正在載入歷史資料（約 1 分鐘）…"):
+        core.start()
 rev = core.status["revision"]
 
 
@@ -66,6 +63,18 @@ def stock(rev, code, period):
 @st.cache_data(max_entries=20, ttl=120, show_spinner="查詢開盤分線…")
 def early(codes):
     return core.early_all(codes)
+
+
+@st.cache_data(max_entries=1, show_spinner="壓縮中…")
+def seed_zip(rev):
+    return core.export_seed()
+
+
+def ask_update(days=20):
+    if core.request_update(days):
+        st.toast("已開始在背景更新，完成後按左側「重新整理」。")
+    else:
+        st.toast("正在更新或 15 分鐘內已更新過，請稍後再試。")
 
 
 @st.cache_data(max_entries=1)
@@ -390,8 +399,7 @@ def page_buy():
     if lacking:
         st.warning(f"所選期間有 {len(lacking)} 個交易日缺少盤後定價報表，統計只涵蓋已取得的日期。")
         if st.button("補抓所選期間", disabled=core.status["busy"]):
-            core.request_update(n + 2)
-            st.toast("已開始在背景補抓，完成後按左側「重新整理」。")
+            ask_update(n + 2)
     settled = [r for r in rows if r["ret"] is not None]
     rate_cards(settled, {"ret": "隔日收盤上漲率", "gap": "隔日開高率", "intraday": "隔日開到收上漲率"})
     st.subheader("訊號明細")
@@ -509,17 +517,15 @@ def page_about():
         with st.expander(f"有 {len(s['errors'])} 項未更新"):
             st.write(s["errors"])
     if st.button("立即檢查更新", disabled=s["busy"]):
-        core.request_update()
-        st.toast("已開始在背景更新。")
+        ask_update()
     st.markdown("""
 **自動更新**：網站醒著時每 15 分鐘檢查一次，自動補上缺少的交易日。當日日線約 15:00 後、法人資料約傍晚後取得。
 
 **資料包**：免費主機重新啟動後，網站會從 `stockai_seed.zip` 的日期開始補到最新。建議每一兩個月下載新的資料包，放到 GitHub 取代舊檔，啟動會比較快。""")
     if st.button("產生最新資料包", disabled=s["busy"]):
-        with st.spinner("壓縮中…"):
-            st.session_state.seed = core.export_seed()
-    if "seed" in st.session_state:
-        st.download_button("下載 stockai_seed.zip", st.session_state.seed, "stockai_seed.zip", "application/zip")
+        st.session_state.seed = True
+    if st.session_state.get("seed") and not s["busy"]:
+        st.download_button("下載 stockai_seed.zip", seed_zip(rev), "stockai_seed.zip", "application/zip")
     st.markdown("""
 **資料來源**：臺灣證券交易所、證券櫃檯買賣中心、Yahoo Finance、FinMind（備援）。價格未還原除權息。
 

@@ -13,6 +13,7 @@ import math
 import re
 import sqlite3
 import ssl
+import sys
 import tempfile
 import threading
 import time
@@ -924,16 +925,32 @@ def update_all(fixed_days=20):
         _run.release()
 
 
+COOLDOWN = 900
+_manual = {"at": -COOLDOWN}
+_manual_lock = threading.Lock()
+
+
 def request_update(fixed_days=20):
-    tries.clear()
-    threading.Thread(target=update_all, args=(fixed_days,), daemon=True).start()
+    """手動更新。網站是公開的，所以全站共用 15 分鐘冷卻，避免對官方網站大量請求。"""
+    with _manual_lock:
+        if status["busy"] or time.monotonic() - _manual["at"] < COOLDOWN:
+            return False
+        _manual["at"] = time.monotonic()
+        tries.clear()
+    threading.Thread(target=update_all, args=(min(fixed_days, 122),), daemon=True).start()
+    return True
+
+
+def is_current():
+    """雲端更新程式時會重新載入本模組；舊模組的背景執行緒據此自行結束。"""
+    return getattr(sys.modules.get(__name__), "status", None) is status
 
 
 _boot = threading.Lock()
 
 
 def start(background=True):
-    """展開資料包並啟動背景更新；整個程序只會執行一次。"""
+    """展開資料包並啟動背景更新；每次載入模組只會執行一次，可重複呼叫。"""
     with _boot:
         if status["ready"]:
             return
@@ -941,7 +958,7 @@ def start(background=True):
         status.update(ready=True, note="資料包已載入")
 
         def loop():
-            while True:
+            while is_current():
                 update_all()
                 time.sleep(900)
 
